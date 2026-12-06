@@ -4,6 +4,8 @@ export interface TimelineContract {
   client_id: string;
   start_date: string;
   end_date: string;
+  start_time?: string | null;
+  end_time?: string | null;
 }
 
 export interface TimelineVehicle {
@@ -24,6 +26,17 @@ function toTimestamp(value: string, endOfDay = false): number {
   return new Date(value).getTime();
 }
 
+// Contract boundaries honour start_time/end_time (Dubai local), exactly like the
+// enforce_fine_contract_rental_period DB trigger, so the app and the DB agree.
+function contractBoundary(contract: TimelineContract, which: "start" | "end"): number {
+  const date = which === "start" ? contract.start_date : contract.end_date;
+  const time = which === "start" ? contract.start_time : contract.end_time;
+  if (time && DATE_ONLY.test(date)) {
+    return new Date(`${date}T${time.slice(0, 8)}${DUBAI_OFFSET}`).getTime();
+  }
+  return toTimestamp(date, which === "end");
+}
+
 export function vehicleBelongsToContractOnDate(
   contract: TimelineContract,
   vehicle: TimelineVehicle,
@@ -33,8 +46,8 @@ export function vehicleBelongsToContractOnDate(
   if (vehicle.contract_id !== contract.id || vehicle.car_id !== carId) return false;
 
   const eventAt = toTimestamp(dateIso);
-  const contractStart = toTimestamp(contract.start_date);
-  const contractEnd = toTimestamp(contract.end_date, true);
+  const contractStart = contractBoundary(contract, "start");
+  const contractEnd = contractBoundary(contract, "end");
   const vehicleStart = toTimestamp(vehicle.started_at);
   const vehicleEnd = vehicle.ended_at
     ? Math.min(toTimestamp(vehicle.ended_at), contractEnd)
@@ -68,6 +81,6 @@ export function findTimelineContract<T extends TimelineContract>(
 
   return contracts.find((contract) => !contractsWithVehicleHistory.has(contract.id)
     && contract.car_id === carId
-    && eventAt >= toTimestamp(contract.start_date)
-    && eventAt <= toTimestamp(contract.end_date, true));
+    && eventAt >= contractBoundary(contract, "start")
+    && eventAt <= contractBoundary(contract, "end"));
 }

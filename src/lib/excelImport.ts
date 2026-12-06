@@ -17,7 +17,7 @@ export interface ImportSummary {
 }
 
 interface CarRow { id: string; plate: string; tag_number?: string | null; }
-interface ContractRow { id: string; car_id: string; client_id: string; start_date: string; end_date: string; }
+interface ContractRow { id: string; car_id: string; client_id: string; start_date: string; end_date: string; start_time?: string | null; end_time?: string | null; }
 interface ContractVehicleRow { contract_id: string; car_id: string; started_at: string; ended_at: string | null; }
 interface UnlinkedFineRow { id: string; car_id: string | null; fine_date: string; }
 interface UnlinkedSalikRow { id: string; car_id: string | null; charge_date: string; }
@@ -482,7 +482,7 @@ export async function importFinesExcel(file: File): Promise<ImportSummary> {
 
   const [carsRes, contractsRes, contractVehiclesRes] = await Promise.all([
     supabase.from("cars").select("id, plate"),
-    supabase.from("contracts").select("id, car_id, client_id, start_date, end_date"),
+    supabase.from("contracts").select("id, car_id, client_id, start_date, end_date, start_time, end_time"),
     extendedSupabase.from("contract_vehicles").select("contract_id, car_id, started_at, ended_at"),
   ]);
   const loadError = carsRes.error || contractsRes.error || contractVehiclesRes.error;
@@ -592,7 +592,7 @@ export async function importSalikExcel(file: File): Promise<ImportSummary> {
 
   const [carsRes, contractsRes, contractVehiclesRes] = await Promise.all([
     supabase.from("cars").select("id, plate, tag_number"),
-    supabase.from("contracts").select("id, car_id, client_id, start_date, end_date"),
+    supabase.from("contracts").select("id, car_id, client_id, start_date, end_date, start_time, end_time"),
     extendedSupabase.from("contract_vehicles").select("contract_id, car_id, started_at, ended_at"),
   ]);
   const loadError = carsRes.error || contractsRes.error || contractVehiclesRes.error;
@@ -652,7 +652,9 @@ export async function importSalikExcel(file: File): Promise<ImportSummary> {
 
     const car = (tagNumber ? carByTag.get(tagNumber) : undefined) || carByPlate.get(normSalikPlate(plate));
     if (!car) { unmatched.add(plate || tagNumber || "(blank)"); continue; }
-    const contract = findContract(contracts, contractVehicles, car.id, dateIso);
+    // Include the trip time so a handover day does not resolve to the previous contract.
+    const tripInstantIso = tripTime ? `${dateIso}T${tripTime}:00+04:00` : dateIso;
+    const contract = findContract(contracts, contractVehicles, car.id, tripInstantIso);
 
     const serviceFee = calculateServiceFee(original, feeSettings.salik.type, feeSettings.salik.value);
     toInsert.push({

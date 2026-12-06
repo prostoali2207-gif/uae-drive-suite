@@ -64,4 +64,13 @@ describe("contract vehicle timeline", () => {
       "2026-07-22T17:43:30+04:00",
     )).toBe(false);
   });
+
+  it("respects contract end_time so a closed contract does not claim a later same-day event", () => {
+    const closed = {
+      id: "closed", car_id: "car-1", client_id: "client-old",
+      start_date: "2026-11-24", end_date: "2026-11-26", start_time: "17:00:00", end_time: "19:10:00",
+    };
+    expect(findTimelineContract([closed], [], "car-1", "2026-11-26T23:59:00+04:00")).toBeUndefined();
+    expect(findTimelineContract([closed], [], "car-1", "2026-11-26T18:00:00+04:00")?.id).toBe("closed");
+  });
 });
