@@ -525,7 +525,10 @@ export async function importFinesExcel(file: File): Promise<ImportSummary> {
 
     const car = carByPlate.get(normPlate(plate));
     if (!car) { unmatched.add(plate || "(blank)"); continue; }
-    const contract = findContract(contracts, contractVehicles, car.id, dateIso);
+    // Use the real fine timestamp, not the bare date: on a handover day a date-only
+    // lookup (00:00) lands before the new vehicle segment starts and falls back to
+    // the previous contract, which the DB trigger then rejects and unlinks.
+    const contract = findContract(contracts, contractVehicles, car.id, fineDateTimeIso);
 
     const serviceFee = calculateServiceFee(original, feeSettings.fine.type, feeSettings.fine.value);
     const finePayload: Record<string, unknown> = {
