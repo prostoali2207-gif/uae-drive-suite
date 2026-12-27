@@ -60,6 +60,8 @@ import { AjmanPoliceExportButton } from "@/components/AjmanPoliceExportButton";
 import { AdditionalDriversField } from "@/components/AdditionalDriversField";
 import { saveContractDrivers } from "@/lib/contractDrivers";
 import { ListPagination, getPaginatedRows } from "@/components/ListPagination";
+import { ContractTotalsBar } from "@/components/ContractTotalsBar";
+import { getContractTotals } from "@/lib/contractTotals";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -718,6 +720,7 @@ const Contracts = () => {
   const [docExpiredWarnings, setDocExpiredWarnings] = useState<string[]>([]);
   const [vehicleAvailability, setVehicleAvailability] = useState<VehicleAvailability | null>(null);
   const availabilityRequestIdRef = useRef(0);
+  const [balancesFailed, setBalancesFailed] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [depositReadyCutoff, setDepositReadyCutoff] = useState(() => initialPageCache?.depositReadyCutoff ?? getDepositReadyCutoff(15));
@@ -798,6 +801,7 @@ const Contracts = () => {
               .in("contract_id", contractIds),
           ]);
           const { data: balancesData, error: balancesErr } = balancesResult;
+          setBalancesFailed(Boolean(balancesErr));
           if (balancesErr) {
             toast.error(`Failed to load contract balances: ${toSupabaseMessage(balancesErr)}`);
           } else {
@@ -1089,6 +1093,12 @@ const Contracts = () => {
       return factor * (new Date(a.start_date).getTime() - new Date(b.start_date).getTime());
     });
   }, [contracts, dashboardFilter, depositReadyCutoff, filter, depositFilter, search, sortBy, sortDir]);
+
+  // Totals cover every contract that matches the filters and search, not just the visible page.
+  const totals = useMemo(
+    () => getContractTotals(filtered, (contract) => isClosedContract(contract.status)),
+    [filtered],
+  );
 
   useEffect(() => {
     setPage(1);
@@ -1870,6 +1880,7 @@ const Contracts = () => {
               className="h-9 max-w-md text-sm"
             />
           </div>
+          {!loading && <ContractTotalsBar totals={totals} balancesFailed={balancesFailed} />}
           <div className="space-y-1.5 pb-28 md:hidden">
             {loading ? (
               <div className="px-3 py-8 text-center text-sm text-muted-foreground">Loading contracts...</div>
