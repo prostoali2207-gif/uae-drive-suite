@@ -1463,6 +1463,7 @@ type FinancialsPanelProps = {
   onCancelAddFee: () => void;
   onSaveFee: (fee: AddFeeInlineFee) => void;
   onAddPayment: () => void;
+  onEditRentAmount: () => void;
   onEditPaymentAmount: (payment: PaymentRow) => void;
   onEditFeeAmount: (fee: ContractFeeRow) => void;
   onDeletePayment: (payment: PaymentRow) => void;
@@ -2420,6 +2421,7 @@ const FinancialsPanel = ({
   onCancelAddFee,
   onSaveFee,
   onAddPayment,
+  onEditRentAmount,
   onEditPaymentAmount,
   onEditFeeAmount,
   onDeletePayment,
@@ -3343,6 +3345,18 @@ const FinancialsPanel = ({
                           onClick={() => setParkingModalOpen(true)}
                         >
                           View all →
+                        </Button>
+                      ) : null}
+                      {transaction.id === `rent-${contract.id}` ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Edit rental amount"
+                          className="h-8 w-8 text-muted-foreground hover:bg-transparent hover:text-foreground"
+                          onClick={onEditRentAmount}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
                         </Button>
                       ) : null}
                       {transaction.allocationPayment || transaction.contractFee ? (
@@ -6379,6 +6393,15 @@ const ContractDetail = () => {
               onCancelAddFee={() => setShowAddFeeInline(false)}
               onSaveFee={(fee) => void handleAddFee(fee)}
               onAddPayment={() => setShowPaymentModal(true)}
+              onEditRentAmount={() =>
+                openAmountEditDialog({
+                  type: "rental",
+                  label: sortRentalExtensionFees(contractFees).length > 0
+                    ? "Rent total (includes extensions)"
+                    : "Rent - Original Contract",
+                  amount: Number(contract.total_amount),
+                })
+              }
               onEditPaymentAmount={(payment) =>
                 openAmountEditDialog({
                   type: "payment",
