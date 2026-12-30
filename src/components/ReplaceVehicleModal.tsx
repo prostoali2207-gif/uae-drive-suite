@@ -1262,7 +1262,11 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
   const [returnOldCarMileage, setReturnOldCarMileage] = useState("");
   const [returnOldCarFuel, setReturnOldCarFuel] = useState("");
   const [allCars, setAllCars] = useState<Car[]>([]);
+  const [returnNotice, setReturnNotice] = useState("");
   const isReturnedSwap = replacementType === "Temporary" && alreadyReturned;
+  useEffect(() => {
+    if (returnNotice) document.getElementById("return-time")?.scrollIntoView({ block: "center" });
+  }, [returnNotice]);
   // A car that was swapped in the past may be rented out again today, so list the whole fleet.
   const selectableCars = isReturnedSwap ? allCars : availableCars;
   const [currentMonthlyPrice, setCurrentMonthlyPrice] = useState<string>("");
@@ -1418,6 +1422,7 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
       setReturnNewCarFuel("");
       setReturnOldCarMileage("");
       setReturnOldCarFuel("");
+      setReturnNotice("");
       setCurrentCar(null);
       setCurrentVehicleStartMileage(null);
       setCurrentMonthlyPrice("");
@@ -1711,6 +1716,32 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
         operation: "vehicle-replacement",
       });
       if (conflict) {
+        // Backdated swap: the car was free at that moment but was given to someone else later.
+        // That is only possible if it came back first, so ask when instead of dead-ending.
+        const minuteLater = splitDatetimeLocal(formatDatetimeLocal(new Date(replacementDate.getTime() + 60_000)));
+        const freeAtSwapTime =
+          !isReturnedSwap &&
+          replacementDate.getTime() < Date.now() &&
+          !(await findVehicleContractOverlap(extendedDb, {
+            carId: selectedNewCarId,
+            startDate: replacement.date,
+            startTime: replacement.time,
+            endDate: minuteLater.date,
+            endTime: minuteLater.time,
+            excludeContractId: contractId,
+            operation: "vehicle-replacement",
+          }));
+        if (freeAtSwapTime) {
+          setReplacementType("Temporary");
+          setAlreadyReturned(true);
+          setReturnNotice(formatContractOverlapMessage(conflict));
+          toast({
+            title: "When did the client return it?",
+            description: "This vehicle was rented to another client later. Enter the return date and time, then confirm again.",
+          });
+          setConfirmLoading(false);
+          return;
+        }
         toast({
           title: "Vehicle unavailable",
           description: formatContractOverlapMessage(conflict),
@@ -2171,14 +2202,21 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
                     checked={alreadyReturned}
                     onChange={(e) => {
                       setAlreadyReturned(e.target.checked);
-                      setSelectedNewCarId("");
-                      setStartMileage("");
+                      if (!e.target.checked && !availableCars.some((car) => car.id === selectedNewCarId)) {
+                        setSelectedNewCarId("");
+                        setStartMileage("");
+                      }
                     }}
                   />
                   Client already got the original car back
                 </label>
                 {alreadyReturned && (
                   <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+                    {returnNotice && (
+                      <p role="alert" className="md:col-span-2 rounded-md border border-amber-400/40 bg-amber-400/10 p-3 text-sm text-amber-200">
+                        Enter a return time before the next rental starts. {returnNotice}
+                      </p>
+                    )}
                     <div className="md:col-span-2">
                       <div className="space-y-2">
                         <Label htmlFor="return-time" className="text-xs text-white/50 uppercase tracking-wider">Return date &amp; time</Label>
