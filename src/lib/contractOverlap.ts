@@ -74,6 +74,56 @@ export function findOverlappingContract(
   );
 }
 
+export interface VehiclePeriodRow {
+  contract_id: string;
+  car_id: string;
+  started_at: string;
+  ended_at: string | null;
+}
+
+// contract_vehicles stores UTC instants; contracts store Dubai wall-clock date + time.
+function parseDubaiTimestamp(value: string): Date {
+  const dubai = new Date(new Date(value).getTime() + 4 * 3_600_000).toISOString();
+  return parseContractDateTime(dubai.slice(0, 10), dubai.slice(11, 19));
+}
+
+/**
+ * When a contract has a vehicle timeline, the car is busy only during its own segments.
+ * Without a timeline (or without a segment for the contract's main car) the whole contract counts.
+ */
+export function findOccupyingContract(
+  vehicleId: string,
+  mainCarContracts: ContractOverlapRow[],
+  segmentContracts: ContractOverlapRow[],
+  rows: VehiclePeriodRow[],
+  newStart: Date,
+  newEnd: Date,
+): ContractOverlapRow | null {
+  const withOwnSegment = new Set(rows.filter((row) => row.car_id === vehicleId).map((row) => row.contract_id));
+
+  const wholePeriod = findOverlappingContract(
+    mainCarContracts.filter((contract) => !withOwnSegment.has(contract.id)),
+    newStart,
+    newEnd,
+  );
+  if (wholePeriod) return wholePeriod;
+
+  for (const contract of [...mainCarContracts, ...segmentContracts]) {
+    if (isIgnoredOverlapStatus(contract.status)) continue;
+    const busy = rows.some((row) => {
+      if (row.contract_id !== contract.id || row.car_id !== vehicleId) return false;
+      const start = parseDubaiTimestamp(row.started_at);
+      const end = row.ended_at
+        ? parseDubaiTimestamp(row.ended_at)
+        : parseContractDateTime(contract.end_date, contract.end_time);
+      return start < newEnd && end > newStart;
+    });
+    if (busy) return contract;
+  }
+
+  return null;
+}
+
 function formatDateTimeLabel(date: string, time?: string | null): string {
   return `${date.slice(0, 10)} ${formatTimeForOverlap(time).slice(0, 5)}`;
 }
@@ -90,6 +140,30 @@ export function formatContractOverlapMessage(contract: ContractOverlapRow): stri
     contract.end_date,
     contract.end_time,
   )}, status ${contract.status || "unknown"}.`;
+}
+
+async function loadVehiclePeriods(
+  db: any,
+  vehicleId: string,
+  mainCarContracts: ContractOverlapRow[],
+  excludeContractId?: string,
+) {
+  const columns = "contract_id, car_id, started_at, ended_at";
+  const own = await db.from("contract_vehicles").select(columns).eq("car_id", vehicleId);
+  if (own.error) throw new Error(`Could not check vehicle availability: ${own.error.message}`);
+
+  const rows = ((own.data ?? []) as VehiclePeriodRow[]).filter((row) => row.contract_id !== excludeContractId);
+  const mainIds = new Set(mainCarContracts.map((contract) => contract.id));
+  const otherIds = [...new Set(rows.map((row) => row.contract_id))].filter((id) => !mainIds.has(id));
+  if (otherIds.length === 0) return { rows, segmentContracts: [] as ContractOverlapRow[] };
+
+  const others = await db
+    .from("contracts")
+    .select("id, status, start_date, start_time, end_date, end_time, clients(full_name)")
+    .in("id", otherIds);
+  if (others.error) throw new Error(`Could not check vehicle availability: ${others.error.message}`);
+
+  return { rows, segmentContracts: (others.data ?? []) as ContractOverlapRow[] };
 }
 
 export async function findVehicleContractOverlap(db: any, input: VehicleOverlapInput): Promise<ContractOverlapRow | null> {
@@ -142,16 +216,14 @@ export async function findVehicleContractOverlap(db: any, input: VehicleOverlapI
       continue;
     }
 
-    const conflict = findOverlappingContract((data ?? []) as ContractOverlapRow[], newStart, newEnd);
+    const mainCarContracts = (data ?? []) as ContractOverlapRow[];
+    const { rows, segmentContracts } = await loadVehiclePeriods(db, vehicleId, mainCarContracts, input.excludeContractId);
+    const conflict = findOccupyingContract(vehicleId, mainCarContracts, segmentContracts, rows, newStart, newEnd);
     console.info("[FleetDesk overlap check]", {
       operation: input.operation ?? "unknown",
       ok: true,
       vehicleField: fields.vehicleField,
-      startDateField: fields.startDateField,
-      startTimeField: fields.startTimeField,
-      endDateField: fields.endDateField,
-      endTimeField: fields.endTimeField,
-      candidateCount: data?.length ?? 0,
+      candidateCount: mainCarContracts.length + segmentContracts.length,
       hasConflict: !!conflict,
     });
 

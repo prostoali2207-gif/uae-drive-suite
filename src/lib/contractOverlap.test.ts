@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  findOccupyingContract,
   findOverlappingContract,
   formatContractOverlapMessage,
   parseContractDateTime,
@@ -90,5 +91,29 @@ describe("contract overlap protection", () => {
     expect(formatContractOverlapMessage(baseContract)).toContain("2026-06-10 10:00");
     expect(formatContractOverlapMessage(baseContract)).toContain("2026-06-15 10:00");
     expect(formatContractOverlapMessage(baseContract)).toContain("Active");
+  });
+});
+
+describe("vehicle timeline occupancy", () => {
+  const year: ContractOverlapRow = { ...baseContract, start_date: "2026-01-06", end_date: "2027-01-06" };
+  const rows = [
+    { contract_id: year.id, car_id: "venue", started_at: "2026-01-06T10:45:00Z", ended_at: "2026-12-24T17:50:00Z" },
+    { contract_id: year.id, car_id: "asx", started_at: "2026-12-24T17:50:00Z", ended_at: "2026-12-24T19:00:00Z" },
+    { contract_id: year.id, car_id: "venue", started_at: "2026-12-24T19:00:00Z", ended_at: null },
+  ];
+  const window = (from: string, to: string) =>
+    [parseContractDateTime("2026-12-24", from), parseContractDateTime("2026-12-24", to)] as const;
+
+  it("marks a replacement car busy only during its own segment", () => {
+    expect(findOccupyingContract("asx", [], [year], rows, ...window("22:00", "22:30"))).toBe(year);
+    expect(findOccupyingContract("asx", [], [year], rows, ...window("23:10", "23:50"))).toBeNull();
+  });
+
+  it("does not count the whole contract for a car that arrived mid-contract", () => {
+    expect(findOccupyingContract("asx", [year], [], rows, ...window("10:00", "11:00"))).toBeNull();
+  });
+
+  it("keeps the whole period for contracts without a timeline", () => {
+    expect(findOccupyingContract("venue", [year], [], [], ...window("10:00", "11:00"))).toBe(year);
   });
 });

@@ -1255,6 +1255,16 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
   const [startFuelLevel, setStartFuelLevel] = useState("");
   const [replacementReason, setReplacementReason] = useState("");
   const [replacementType, setReplacementType] = useState("Permanent");
+  const [alreadyReturned, setAlreadyReturned] = useState(false);
+  const [returnTime, setReturnTime] = useState("");
+  const [returnNewCarMileage, setReturnNewCarMileage] = useState("");
+  const [returnNewCarFuel, setReturnNewCarFuel] = useState("");
+  const [returnOldCarMileage, setReturnOldCarMileage] = useState("");
+  const [returnOldCarFuel, setReturnOldCarFuel] = useState("");
+  const [allCars, setAllCars] = useState<Car[]>([]);
+  const isReturnedSwap = replacementType === "Temporary" && alreadyReturned;
+  // A car that was swapped in the past may be rented out again today, so list the whole fleet.
+  const selectableCars = isReturnedSwap ? allCars : availableCars;
   const [currentMonthlyPrice, setCurrentMonthlyPrice] = useState<string>("");
   const [monthlyPrice, setMonthlyPrice] = useState<string>("");
   const [confirmLoading, setConfirmLoading] = useState(false);
@@ -1310,16 +1320,16 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
     };
   }, [currentPreviewDailyRate, previewDailyRate, replacementTime, rentalPeriods]);
 
-  const selectedNewCar = availableCars.find((car) => car.id === selectedNewCarId);
+  const selectedNewCar = selectableCars.find((car) => car.id === selectedNewCarId);
   const filteredAvailableCars = useMemo(() => {
     const query = newVehicleSearch.trim().toLowerCase();
-    if (!query) return availableCars;
+    if (!query) return selectableCars;
 
-    return availableCars.filter((car) => {
+    return selectableCars.filter((car) => {
       const vehicleText = `${car.plate} ${car.make} ${car.model}`.toLowerCase();
       return vehicleText.includes(query);
     });
-  }, [availableCars, newVehicleSearch]);
+  }, [selectableCars, newVehicleSearch]);
 
   const handleSelectNewCar = async (carId: string) => {
     setSelectedNewCarId(carId);
@@ -1402,6 +1412,12 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
       setStartFuelLevel("");
       setReplacementReason("");
       setReplacementType("Permanent");
+      setAlreadyReturned(false);
+      setReturnTime("");
+      setReturnNewCarMileage("");
+      setReturnNewCarFuel("");
+      setReturnOldCarMileage("");
+      setReturnOldCarFuel("");
       setCurrentCar(null);
       setCurrentVehicleStartMileage(null);
       setCurrentMonthlyPrice("");
@@ -1419,7 +1435,7 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
         setLoadingRentalPeriods(true);
         try {
           const extendedDb = supabase as unknown as SupabaseClient<ExtendedDatabase>;
-          const [availableRes, currentRes, contractRes, feePeriodsRes, activeVehicleRes] = await Promise.all([
+          const [availableRes, currentRes, contractRes, feePeriodsRes, activeVehicleRes, fleetRes] = await Promise.all([
             supabase
               .from("cars")
               .select("id, plate, make, model, year")
@@ -1447,7 +1463,15 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
               .eq("car_id", currentCarId)
               .is("ended_at", null)
               .maybeSingle(),
+            supabase
+              .from("cars")
+              .select("id, plate, make, model, year")
+              .neq("id", currentCarId)
+              .order("plate"),
           ]);
+
+          if (fleetRes.error) throw fleetRes.error;
+          setAllCars((fleetRes.data as Car[]) || []);
 
           if (availableRes.error) throw availableRes.error;
           setAvailableCars((availableRes.data as Car[]) || []);
@@ -1544,6 +1568,28 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
       return;
     }
     const dailyRate = Number(monthlyPrice) / 30;
+
+    if (isReturnedSwap) {
+      const out = new Date(replacementTime).getTime();
+      const back = new Date(returnTime).getTime();
+      if (!(back > out) || back > Date.now()) {
+        toast({
+          title: "Check return time",
+          description: "Return date and time must be after the replacement and not in the future.",
+          variant: "destructive",
+        });
+        return;
+      }
+      const backKm = returnOldCarMileage.trim() === "" ? null : Number(returnOldCarMileage);
+      if (backKm != null && parsedEndMileage != null && backKm < parsedEndMileage) {
+        toast({
+          title: "Invalid return mileage",
+          description: "The returned car's mileage cannot be lower than it was when you took it.",
+          variant: "destructive",
+        });
+        return;
+      }
+    }
 
     setConfirmLoading(true);
     try {
@@ -1659,8 +1705,8 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
         carId: selectedNewCarId,
         startDate: replacement.date,
         startTime: replacement.time,
-        endDate: matchingRentalPeriod.end,
-        endTime: period.end_time,
+        endDate: isReturnedSwap ? splitDatetimeLocal(returnTime).date : matchingRentalPeriod.end,
+        endTime: isReturnedSwap ? splitDatetimeLocal(returnTime).time : period.end_time,
         excludeContractId: contractId,
         operation: "vehicle-replacement",
       });
@@ -1671,6 +1717,58 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
           variant: "destructive",
         });
         setConfirmLoading(false);
+        return;
+      }
+
+      if (isReturnedSwap) {
+        const back = splitDatetimeLocal(returnTime);
+        const toNumber = (value: string) => (value.trim() === "" ? null : Number(value));
+        const { error: swapError } = await (supabase as any).rpc("record_returned_replacement", {
+          p_contract_id: contractId,
+          p_old_car_id: currentCarId,
+          p_new_car_id: selectedNewCarId,
+          p_out_at: replacementTimestamp,
+          p_back_at: new Date(`${back.date}T${back.time}:00+04:00`).toISOString(),
+          p_old_daily_rate: currentVehicleDailyRate,
+          p_new_daily_rate: dailyRate,
+          p_old_out_mileage: parsedEndMileage,
+          p_old_out_fuel: toNumber(endFuelLevel),
+          p_new_out_mileage: toNumber(startMileage),
+          p_new_out_fuel: toNumber(startFuelLevel),
+          p_new_back_mileage: toNumber(returnNewCarMileage),
+          p_new_back_fuel: toNumber(returnNewCarFuel),
+          p_old_back_mileage: toNumber(returnOldCarMileage),
+          p_old_back_fuel: toNumber(returnOldCarFuel),
+          p_reason: replacementReason || "Other",
+          p_note: conditionNote || null,
+        });
+        if (swapError) throw swapError;
+
+        // Rent changes only when the temporary car had a different price.
+        if (Math.abs(dailyRate - currentVehicleDailyRate) > 0.001) {
+          const { data: periods, error: periodsError } = await extendedDb
+            .from("contract_vehicles")
+            .select("id, started_at, ended_at, daily_rate, replacement_reason")
+            .eq("contract_id", contractId);
+          if (periodsError) throw periodsError;
+          const amount = calculateRentalPeriodAmount(
+            (periods ?? []) as VehicleRatePeriod[],
+            activeRentalTarget.periodStart,
+            activeRentalTarget.periodEnd,
+          );
+          const { error: amountError } =
+            activeRentalTarget.type === "contract"
+              ? await extendedDb.from("contracts").update({ total_amount: amount }).eq("id", contractId)
+              : await (extendedDb as any).from("contract_fees").update({ amount }).eq("id", activeRentalTarget.id);
+          if (amountError) throw amountError;
+        }
+
+        toast({
+          title: "Temporary replacement recorded",
+          description: "Both handovers are saved. The contract stays on the original vehicle.",
+        });
+        onSuccess();
+        onClose();
         return;
       }
 
@@ -1694,7 +1792,7 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
           end_mileage: parsedEndMileage,
           end_fuel_level: endFuelLevel || null,
           condition_note: conditionNote || null,
-          sent_to_status: sentToStatus,
+          sent_to_status: sentToStatus === "Service" ? "Maintenance" : sentToStatus,
         })
         .eq("contract_id", contractId)
         .eq("car_id", currentCarId)
@@ -1715,7 +1813,7 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
             end_mileage: parsedEndMileage,
             end_fuel_level: endFuelLevel || null,
             condition_note: conditionNote || null,
-            sent_to_status: sentToStatus,
+            sent_to_status: sentToStatus === "Service" ? "Maintenance" : sentToStatus,
           });
         if (errOldVehicleInsert) throw errOldVehicleInsert;
       }
@@ -1968,7 +2066,7 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
       description: "Signed PDF uploaded and saved in Documents.",
     });
 
-    return publicUrl;
+    return supabase.storage.from("contract-pdfs").getPublicUrl(storagePath).data.publicUrl;
   };
 
   const finishReplacementAddendumFlow = () => {
@@ -2063,6 +2161,68 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {replacementType === "Temporary" && (
+              <div className="mt-4 rounded-md border border-white/10 bg-white/[0.03] p-4">
+                <label className="flex min-h-11 items-center gap-3 text-sm text-white/90">
+                  <input
+                    type="checkbox"
+                    className="h-5 w-5 accent-[#4f6ef7]"
+                    checked={alreadyReturned}
+                    onChange={(e) => {
+                      setAlreadyReturned(e.target.checked);
+                      setSelectedNewCarId("");
+                      setStartMileage("");
+                    }}
+                  />
+                  Client already got the original car back
+                </label>
+                {alreadyReturned && (
+                  <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <div className="md:col-span-2">
+                      <div className="space-y-2">
+                        <Label htmlFor="return-time" className="text-xs text-white/50 uppercase tracking-wider">Return date &amp; time</Label>
+                        <Input id="return-time" type="datetime-local" value={returnTime} onChange={(e) => setReturnTime(e.target.value)} className="font-ibm-plex-mono bg-[#1a1a1a] border-white/10 text-white" />
+                      </div>
+                    </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="return-old-km" className="text-xs text-white/50 uppercase tracking-wider">Original car mileage at return</Label>
+                        <Input id="return-old-km" type="number" value={returnOldCarMileage} onChange={(e) => setReturnOldCarMileage(e.target.value)} className="font-ibm-plex-mono bg-[#1a1a1a] border-white/10 text-white" />
+                      </div>
+                      <div className="space-y-2">
+                        <Label className="text-xs text-white/50 uppercase tracking-wider">Original car fuel at return</Label>
+                        <Select value={returnOldCarFuel} onValueChange={setReturnOldCarFuel}>
+                          <SelectTrigger className="w-full bg-[#1a1a1a] border-white/10 text-white"><SelectValue placeholder="Select fuel level" /></SelectTrigger>
+                          <SelectContent className="bg-[#111111] border-white/10 text-white">
+                            <SelectItem value="0">Empty</SelectItem>
+                            <SelectItem value="25">1/4</SelectItem>
+                            <SelectItem value="50">1/2</SelectItem>
+                            <SelectItem value="75">3/4</SelectItem>
+                            <SelectItem value="100">Full</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="return-new-km" className="text-xs text-white/50 uppercase tracking-wider">Replacement car mileage at return</Label>
+                        <Input id="return-new-km" type="number" value={returnNewCarMileage} onChange={(e) => setReturnNewCarMileage(e.target.value)} className="font-ibm-plex-mono bg-[#1a1a1a] border-white/10 text-white" />
+                      </div>
+                      <div className="space-y-2">
+                        <Label className="text-xs text-white/50 uppercase tracking-wider">Replacement car fuel at return</Label>
+                        <Select value={returnNewCarFuel} onValueChange={setReturnNewCarFuel}>
+                          <SelectTrigger className="w-full bg-[#1a1a1a] border-white/10 text-white"><SelectValue placeholder="Select fuel level" /></SelectTrigger>
+                          <SelectContent className="bg-[#111111] border-white/10 text-white">
+                            <SelectItem value="0">Empty</SelectItem>
+                            <SelectItem value="25">1/4</SelectItem>
+                            <SelectItem value="50">1/2</SelectItem>
+                            <SelectItem value="75">3/4</SelectItem>
+                            <SelectItem value="100">Full</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 my-4 border-t border-b border-white/10 py-6">
               <div className="space-y-4">
@@ -2166,7 +2326,7 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
                   </Label>
                   {loadingCars ? (
                     <div className="text-xs text-white/60 italic py-2">Loading available fleet...</div>
-                  ) : availableCars.length === 0 ? (
+                  ) : selectableCars.length === 0 ? (
                     <div className="text-xs text-destructive italic py-2">No available cars found in fleet.</div>
                   ) : (
                     <Popover open={newVehicleComboboxOpen} onOpenChange={setNewVehicleComboboxOpen}>
@@ -2580,7 +2740,7 @@ export const ReplaceVehicleModal: React.FC<ReplaceVehicleModalProps> = ({
               </Label>
               {loadingCars ? (
                 <div className="text-xs text-white/60 italic py-2">Loading available fleet...</div>
-              ) : availableCars.length === 0 ? (
+              ) : selectableCars.length === 0 ? (
                 <div className="text-xs text-destructive italic py-2">No available cars found in fleet.</div>
               ) : (
                 <Popover open={newVehicleComboboxOpen} onOpenChange={setNewVehicleComboboxOpen}>
