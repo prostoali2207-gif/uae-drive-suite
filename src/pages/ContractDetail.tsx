@@ -92,7 +92,7 @@ import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { toast } from "sonner";
-import { endsBeforeStart } from "@/lib/contractPeriod";
+import { daysFromPlannedReturn, endsBeforeStart } from "@/lib/contractPeriod";
 import {
   findVehicleContractOverlap,
   formatContractOverlapMessage,
@@ -5192,6 +5192,16 @@ const ContractDetail = () => {
 
     if (pendingReturnAmount > 0 && !returnDueDate) {
       toast.error("Select a deposit return due date.");
+      return;
+    }
+
+    const returnShiftDays = daysFromPlannedReturn(contract.end_date, actualReturnDate);
+    if (
+      Math.abs(returnShiftDays) > 7 &&
+      !window.confirm(
+        `Return date ${formatDate(actualReturnDate)} is ${Math.abs(returnShiftDays)} days ${returnShiftDays < 0 ? "earlier" : "later"} than planned (${formatDate(contract.end_date)}). Close with this date?`,
+      )
+    ) {
       return;
     }
 
