@@ -92,6 +92,7 @@ import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { toast } from "sonner";
+import { endsBeforeStart } from "@/lib/contractPeriod";
 import {
   findVehicleContractOverlap,
   formatContractOverlapMessage,
@@ -5130,6 +5131,11 @@ const ContractDetail = () => {
       return;
     }
 
+    if (endsBeforeStart(contract.start_date, contract.start_time, actualReturnDate, actualReturnTime)) {
+      toast.error(`Return cannot be earlier than the rental start (${formatDate(contract.start_date)} ${formatTimeDisplay(contract.start_time)}). Check the month and year.`);
+      return;
+    }
+
     if (closeFinalMileage.trim() === "") {
       toast.error("Please enter final mileage");
       return;
@@ -5716,6 +5722,10 @@ const ContractDetail = () => {
 
   const handleSaveEdit = async () => {
     if (!contract) return;
+    if (endsBeforeStart(editStartDate, editStartTime, editEndDate, editEndTime)) {
+      toast.error("End date cannot be earlier than start date.");
+      return;
+    }
     setIsSavingEdit(true);
     try {
       const conflict = await findVehicleContractOverlap(supabase, {
